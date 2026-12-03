@@ -24,6 +24,8 @@ import csv
 import io
 import json
 import math
+import threading
+from concurrent.futures import ThreadPoolExecutor
 from pathlib import Path
 
 from PIL import Image, ImageDraw, ImageFont
@@ -222,8 +224,16 @@ def _limits(setter, a: dict):
     setter(hi, lo) if a.get("inverted") else setter(lo, hi)
 
 
+_PLOT_LOCK = threading.Lock()  # pyplot keeps global state: one figure at a time
+
+
 def replot(data: dict, width_px: int = 900, height_px: int = 700) -> Image.Image:
     """Draw the extracted data with matplotlib; one subplot per panel, with every axis the panel lists."""
+    with _PLOT_LOCK:
+        return _replot(data, width_px, height_px)
+
+
+def _replot(data: dict, width_px: int = 900, height_px: int = 700) -> Image.Image:
     import matplotlib
 
     matplotlib.use("Agg")
@@ -446,19 +456,25 @@ def run(out: Path, only: list[str] | None = None, verifier=None) -> dict:
         verifier, why = make_verifier()
         if verifier is None:
             raise RuntimeError(why)
-    summary = {"figures": []}
+    todo = []
     for fj in sorted((out / "figures").glob("F*.json"), key=lambda p: int("".join(c for c in p.stem if c.isdigit()) or 0)):
         if not fj.stem[1:].isdigit():
             continue  # skip Fn.data.json
         meta = json.loads(fj.read_text(encoding="utf-8"))
-        fid = meta["id"]
-        if only and fid not in only:
+        if only and meta["id"] not in only:
             continue
+        todo.append((fj, meta))
+
+    def one(item):
+        fj, meta = item
+        fid = meta["id"]
         img = Image.open(out / "figures" / f"{fid}.png").convert("RGB")
         try:
             rec = digitize(verifier, img, meta.get("caption") or "")
         except TokenCap as e:
             rec = {"status": "skipped", "reason": str(e)}
+        except Exception as e:  # one bad figure must not stop the rest; it is reported as an error
+            rec = {"status": "error", "reason": f"{type(e).__name__}: {e}"[:500]}
         entry = {"id": fid, "number": meta.get("number"), "status": rec["status"],
                  "kind": (rec.get("classification") or {}).get("kind")}
         if "data" in rec:
@@ -475,7 +491,12 @@ def run(out: Path, only: list[str] | None = None, verifier=None) -> dict:
         else:
             meta["data"] = {"status": rec["status"], "kind": entry["kind"], "reason": rec.get("reason", "")}
         fj.write_text(json.dumps(meta, indent=1, ensure_ascii=False), encoding="utf-8")
-        summary["figures"].append(entry)
+        return entry
+
+    # Figures are independent (separate files, separate Claude calls), so read several at once.
+    with ThreadPoolExecutor(max_workers=max(1, config.FIG_WORKERS)) as pool:
+        entries = list(pool.map(one, todo))
+    summary = {"figures": sorted(entries, key=lambda e: int("".join(c for c in e["id"] if c.isdigit()) or 0))}
     summary["tokens"] = {"input": verifier.used_in, "output": verifier.used_out, "calls": verifier.calls,
                          "cache_hits": verifier.cache_hits}
     (out / "figures" / "figdata_report.json").write_text(json.dumps(summary, indent=1), encoding="utf-8")

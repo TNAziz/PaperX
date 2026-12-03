@@ -18,6 +18,7 @@ import re
 import shutil
 import subprocess
 import tempfile
+import threading
 from pathlib import Path
 
 from rapidfuzz import fuzz
@@ -132,6 +133,7 @@ class TokenCap(Exception):
 
 
 _CACHE: dict | None = None
+_LOCK = threading.RLock()  # figure data runs several Claude calls at once
 
 
 def _answer_cache() -> dict:
@@ -248,14 +250,18 @@ class ClaudeVerifier:
         so `paperx rebuild` only pays for items whose crop or extracted text changed."""
         system = system or SYSTEM
         key = hashlib.sha256(json.dumps([self.model, system, prompt, schema], sort_keys=True).encode() + png).hexdigest()
-        cache = _answer_cache()
-        if config.CLAUDE_CACHE and key in cache:
-            self.cache_hits += 1
+        with _LOCK:
+            cache = _answer_cache()
+            hit = config.CLAUDE_CACHE and key in cache
+            if hit:
+                self.cache_hits += 1
+        if hit:
             return cache[key]
         out = self._ask_raw(png, prompt, schema, system)
         if config.CLAUDE_CACHE and "_problem" not in out:
-            cache[key] = out
-            _save_answer_cache()
+            with _LOCK:
+                cache[key] = out
+                _save_answer_cache()
         return out
 
     def _ask_raw(self, png: bytes, prompt: str, schema: dict, system: str = SYSTEM) -> dict:
@@ -274,9 +280,10 @@ class ClaudeVerifier:
             output_config={"effort": "high", "format": {"type": "json_schema", "schema": schema}},
             messages=[{"role": "user", "content": content}],
         )
-        self.calls += 1
-        self.used_in += r.usage.input_tokens
-        self.used_out += r.usage.output_tokens
+        with _LOCK:
+            self.calls += 1
+            self.used_in += r.usage.input_tokens
+            self.used_out += r.usage.output_tokens
         if r.stop_reason == "refusal":
             return {"_problem": "model declined the request"}
         if r.stop_reason == "max_tokens":
@@ -336,21 +343,25 @@ class ClaudeCLIVerifier(ClaudeVerifier):
         with tempfile.TemporaryDirectory() as d:
             (Path(d) / "region.png").write_bytes(png)
             p = subprocess.run(
-                [self.exe, "-p", prompt, "--model", self.model, "--system-prompt", system,
+                # The prompt goes in on stdin: a correction prompt carries the extracted data and can
+                # exceed the Windows command-line limit (about 32k characters) as an argument.
+                [self.exe, "-p", "--model", self.model, "--system-prompt", system,
                  "--tools", "Read", "--allowedTools", "Read", "--json-schema", json.dumps(schema),
                  "--output-format", "json", "--no-session-persistence", "--strict-mcp-config",
                  "--setting-sources", ""],
                 cwd=d, capture_output=True, text=True, encoding="utf-8", errors="replace",
-                stdin=subprocess.DEVNULL, timeout=600)
+                input=prompt, timeout=900)
         try:
             r = json.loads(p.stdout)
         except json.JSONDecodeError:
             raise RuntimeError(f"claude CLI gave no JSON (exit {p.returncode}): {(p.stderr or p.stdout)[-300:]}")
-        self.calls += 1
+        with _LOCK:
+            self.calls += 1
         u = r.get("usage") or {}
-        self.used_in += u.get("input_tokens", 0) + u.get("cache_creation_input_tokens", 0) + u.get("cache_read_input_tokens", 0)
-        self.used_out += u.get("output_tokens", 0)
-        self.cost_usd += r.get("total_cost_usd") or 0.0
+        with _LOCK:
+            self.used_in += u.get("input_tokens", 0) + u.get("cache_creation_input_tokens", 0) + u.get("cache_read_input_tokens", 0)
+            self.used_out += u.get("output_tokens", 0)
+            self.cost_usd += r.get("total_cost_usd") or 0.0
         if r.get("is_error"):
             raise RuntimeError(f"claude CLI error: {r.get('result')}")
         out = r.get("structured_output")

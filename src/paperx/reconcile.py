@@ -41,11 +41,20 @@ def _norm(s: str) -> str:
 LABEL_ANY_RE = re.compile(r"(Fig(?:ure)?\.?|Scheme|Table)\s*([A-Z]?\d+(?:\.\d+)?[a-z]?)\s*[.:|]")
 
 
+
+SPACED_LABEL_RE = re.compile(r"^(\s*\**)(F\s+I\s+G\s+U\s+R\s+E|T\s+A\s+B\s+L\s+E|S\s+C\s+H\s+E\s+M\s+E)(?=\s*[A-Z]?\d)")
+
+
+def unspace_label(s: str) -> str:
+    """'F I G U R E 1 (a) ...' -> 'FIGURE 1 (a) ...' (letter-spaced small capitals in some journals)."""
+    return SPACED_LABEL_RE.sub(lambda m: m.group(1) + m.group(2).replace(" ", ""), s or "")
+
+
 def clean_caption(cap: str) -> str:
     """Repair captions damaged by duplicate or hidden text layers (common in MDPI PDFs):
     a garbled prefix before the real label ("Classic Design i 7. E(t) d ... iFigure 7. E(t) ..."),
     a lost "Fi" ("gure 10."), the caption repeated twice, or doubled panel brackets ("((a)")."""
-    cap = _norm(cap)
+    cap = unspace_label(_norm(cap))
     if not cap:
         return cap
     cap = re.sub(r"^\(+", "(", cap)  # "((a)" -> "(a)"
@@ -66,13 +75,17 @@ def clean_caption(cap: str) -> str:
 
 def caption_label(caption: str) -> tuple[str | None, str | None]:
     """('figure'|'table'|'scheme', number) from a caption, or (None, None)."""
-    caption = EMPHASIS_RE.sub("", caption or "")
+    caption = unspace_label(EMPHASIS_RE.sub("", caption or ""))
     caption = PANEL_PREFIX_RE.sub("", caption)
     m = CAPTION_RE.match(caption)
     if not m:
         # a stray drawing label in front of the caption ("Links Fig. 12: ...")
         m = CAPTION_LOOSE_RE.search(caption[:30])
     if not m:
+        # Roman-numeral table numbers ("Table II. ...", Wiley journals)
+        r = re.match(r"^\s*(table)\s+([IVXL]{1,6})\s*[.:|]", caption, re.I)
+        if r:
+            return "table", r.group(2).upper()
         return None, None
     word = m.group(1).lower()
     kind = "table" if word.startswith("table") else ("scheme" if word.startswith("scheme") else "figure")
@@ -114,9 +127,20 @@ def group_figures(items: list[dict], flags: list[dict]) -> list[dict]:
     """Merge uncaptioned sub-panels into the captioned figure that follows on the same page,
     then attach free-standing captions to the nearest uncaptioned figure/table."""
     for it in items:
-        if it["kind"] == "text" and len(_norm(it.get("text"))) < 600 and CAPTION_TEXT_RE.match(EMPHASIS_RE.sub("", it.get("text") or "")):
+        if it["kind"] == "text" and len(_norm(it.get("text"))) < 600 and \
+                CAPTION_TEXT_RE.match(unspace_label(EMPHASIS_RE.sub("", it.get("text") or ""))):
             it["kind"] = "caption"
-            it["text"] = EMPHASIS_RE.sub("", it["text"]).strip()
+            it["text"] = unspace_label(EMPHASIS_RE.sub("", it["text"]).strip())
+        elif it["kind"] == "table":
+            # A parser sometimes tags a figure caption as a "table" (seen in Wiley PDFs): either the
+            # cells hold the caption, or the "table" carries a Figure/Scheme caption and little else.
+            flat = _norm(" ".join(c for r in it.get("rows") or [] for c in r if c))
+            cap = _norm(it.get("caption"))
+            if not cap and flat and len(flat) < 800 and caption_label(flat)[0] in ("figure", "scheme") \
+                    and CAPTION_TEXT_RE.match(unspace_label(flat)):
+                it["kind"], it["text"] = "caption", flat
+            elif cap and caption_label(cap)[0] in ("figure", "scheme") and len(flat) < 400:
+                it["kind"], it["text"] = "caption", cap
     out: list[dict] = []
     pending: list[dict] = []  # uncaptioned figures on the current page
     for it in items:
@@ -427,6 +451,8 @@ def _completeness(body: str, figs, tabs, eqs, pdf: Pdf) -> list[dict]:
     flags = []
     if pdf.has_text_layer():
         full = " ".join(pdf.text(p) for p in range(1, pdf.n + 1))
+        full = re.sub(r"F\s+I\s+G\s+U\s+R\s+E(?=\s*\d)", "FIGURE", full)
+        full = re.sub(r"T\s+A\s+B\s+L\s+E(?=\s*\d)", "TABLE", full)
     else:  # scanned: fall back to the OCR text (body plus captions) the parser produced
         full = body
     flags += _missing("scheme", r"\bSchemes?\s*(S?)(\d{1,3}(?:\.\d{1,3})?)\b", [n for lab, n in figs if lab == "scheme"], full,

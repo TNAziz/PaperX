@@ -50,6 +50,9 @@ def main(argv=None) -> int:
     ds.add_argument("keys", nargs="+", help="archive keys")
     ds.add_argument("-o", "--out", type=Path, required=True)
     ds.add_argument("--include-unverified", action="store_true")
+    ds.add_argument("--with-papers", action="store_true",
+                    help="also copy each paper's folder (text, tables, equations, figures; no raw/) and write INDEX.md")
+    ds.add_argument("--zip", type=Path, help="also write the dataset folder to this .zip file")
 
     rc = sub.add_parser("recheck", help="recompute completeness flags only (no parsing, no Claude calls)")
     rc.add_argument("keys", nargs="*", help="archive keys (default: all)")
@@ -108,7 +111,12 @@ def main(argv=None) -> int:
     elif a.cmd == "dataset":
         from .dataset import build as dsbuild
 
-        print(json.dumps(dsbuild(a.archive, a.keys, a.out, a.include_unverified)))
+        res = dsbuild(a.archive, a.keys, a.out, a.include_unverified, with_papers=a.with_papers)
+        if a.zip:
+            from .dataset import make_zip
+
+            res["zip"] = make_zip(a.out, a.zip)
+        print(json.dumps(res))
     elif a.cmd == "recheck":
         from .pipeline import recheck
 

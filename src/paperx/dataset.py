@@ -23,22 +23,25 @@ OK = ("pass", "pass_after_correction")
 
 
 def _cite(meta: dict) -> str:
-    """Author-year citation from Crossref metadata, falling back to Zotero's creators and date."""
+    """Author-year citation. Zotero's creators and date come first (they keep name particles such as
+    'van der' and use the publication year); then a year in a Zotero-style file name
+    ('Author - 2015 - Title.pdf'); then Crossref, whose 'issued' year is often the online-first year."""
+    import re
+
     from .zotero import lookup
 
-    authors = [a.split()[-1] for a in meta.get("authors") or [] if a.strip()]
-    year = meta.get("year")
-    if not authors or not year:
-        z = lookup(meta.get("source_sha256") or "") or {}
-        authors = authors or z.get("authors") or []
-        year = year or z.get("year")
+    z = lookup(meta.get("source_sha256") or "") or {}
+    m = re.search(r" - ((?:19|20)\d\d) - ", meta.get("source_file") or "")
+    authors = z.get("authors") or [a.split()[-1] for a in meta.get("authors") or [] if a.strip()]
+    year = z.get("year") or (int(m.group(1)) if m else None) or meta.get("year")
     if not authors:
         return f"{(meta.get('title') or meta.get('source_file') or '?')[:40]} ({year or 'n.d.'})"
     etal = " et al." if len(authors) > 2 else (f" and {authors[1]}" if len(authors) == 2 else "")
     return f"{authors[0]}{etal} ({year or 'n.d.'})"
 
 
-def build(archive: Path, keys: list[str], outdir: Path, include_unverified: bool = False) -> dict:
+def build(archive: Path, keys: list[str], outdir: Path, include_unverified: bool = False,
+          with_papers: bool = False) -> dict:
     outdir.mkdir(parents=True, exist_ok=True)
     (outdir / "tables").mkdir(exist_ok=True)
     (outdir / "replots").mkdir(exist_ok=True)
@@ -103,7 +106,102 @@ def build(archive: Path, keys: list[str], outdir: Path, include_unverified: bool
                                                     papers="\n".join(f"- {p['citation']}: {p['title']} "
                                                                      f"(doi:{p['doi']})" for p in prov["papers"])),
                                       encoding="utf-8")
-    return {"figure_rows": n_rows, "tables": n_tables, "papers": len(prov["papers"]), "out": str(outdir)}
+    out = {"figure_rows": n_rows, "tables": n_tables, "papers": len(prov["papers"]), "out": str(outdir)}
+    if with_papers:
+        out["paper_folders"] = export_papers(archive, keys, outdir)
+    return out
+
+
+def _folder_name(meta: dict, key: str) -> str:
+    cite = _cite(meta)
+    first = "".join(c for c in cite.split(" et al.")[0].split(" and ")[0].split(" (")[0] if c.isalnum()) or "paper"
+    m = __import__("re").search(r"\((\d{4})\)", cite)
+    year = m.group(1) if m else (meta.get("year") or "nd")
+    return f"{first}{year}_{key}"
+
+
+def export_papers(archive: Path, keys: list[str], outdir: Path) -> list[str]:
+    """Copy each paper's archive folder (without raw/) into OUTDIR/papers/<Author><year>_<KEY>/ and
+    write OUTDIR/INDEX.md: one section per paper with its verified tables, equations and figures."""
+    from .figdata import normalize_panel  # noqa: F401  (keeps import cycle explicit)
+
+    papers_dir = outdir / "papers"
+    papers_dir.mkdir(parents=True, exist_ok=True)
+    lines = ["# Index of extracted papers", "",
+             "One section per paper. Status words: `pass` (verified against the page image as extracted), "
+             "`pass_after_correction` (re-read from the image by Claude, then verified by a fresh check), "
+             "`fail` / `uncertain` / `unverified` (do not rely on it without checking the page image).", ""]
+    names = []
+    for key in keys:
+        folder = archive / key
+        meta = json.loads((folder / "meta.json").read_text(encoding="utf-8"))
+        name = _folder_name(meta, key)
+        dest = papers_dir / name
+        if dest.exists():
+            shutil.rmtree(dest)
+        shutil.copytree(folder, dest, ignore=shutil.ignore_patterns("raw", "*.extracted.csv", "*.correction_attempt.csv"))
+        names.append(name)
+        vr = json.loads((folder / "verify_report.json").read_text(encoding="utf-8"))
+        own = lambda p: p.stem[1:].isdigit()  # noqa: E731
+        tabs = [json.loads(p.read_text(encoding="utf-8")) for p in sorted((folder / "tables").glob("T*.json"),
+                                                                           key=lambda p: p.stem) if own(p)]
+        figs = [json.loads(p.read_text(encoding="utf-8")) for p in (folder / "figures").glob("F*.json") if own(p)]
+        figs.sort(key=lambda m: int(m["id"][1:]))
+        eqs = json.loads((folder / "equations.json").read_text(encoding="utf-8")) if (folder / "equations.json").exists() else []
+        st = lambda m: (m.get("verification") or {}).get("status", "unverified")  # noqa: E731
+        stats = meta.get("stats") or {}
+        title = " ".join((meta.get("title") or meta.get("source_file") or "").split())
+        lines += [f"## {_cite(meta)}: {title}", "",
+                  f"- Folder: `papers/{name}/` (body text in `paper.md`; tables in `tables/`; equations in "
+                  f"`equations.json`; figures and chart data in `figures/`; references in `references.bib`)",
+                  f"- DOI: {meta.get('doi') or 'none found'}; {meta.get('pages')} pages; source file `{meta.get('source_file')}`",
+                  f"- Tables: {sum(st(t) in OK for t in tabs)} of {len(tabs)} verified. "
+                  f"Display equations: {sum(st(e) in OK for e in eqs)} of {len(eqs)} verified. "
+                  f"References: {stats.get('doi_verified', 0)} of {stats.get('references', 0)} matched to a DOI.", ""]
+        if tabs:
+            lines.append("| Table | Page | Status | Caption |")
+            lines.append("|---|---|---|---|")
+            for t in tabs:
+                lines.append(f"| `tables/{t['id']}.csv` (Table {t.get('number') or '?'}) | {t.get('page')} | {st(t)} | "
+                             f"{(t.get('caption') or '').replace('|', '/')[:150]} |")
+            lines.append("")
+        numbered = [m for m in figs if m.get("number") or (m.get("data") or {}).get("points")]
+        if numbered:
+            lines.append("| Figure | Page | Chart data | Caption |")
+            lines.append("|---|---|---|---|")
+            for m in numbered:
+                d = m.get("data") or {}
+                if d.get("points"):
+                    data = f"{d['status']}, {d['points']} values in `figures/{m['id']}.data.csv`"
+                elif d:
+                    data = d.get("status", "")
+                else:
+                    data = "not read"
+                label = f"{(m.get('label') or 'figure').capitalize()} {m.get('number') or '(unnumbered)'}"
+                lines.append(f"| `figures/{m['id']}.png` ({label}) | {m.get('page')} | {data} | "
+                             f"{(m.get('caption') or '').replace('|', '/')[:150]} |")
+            lines.append("")
+        open_err = [f for f in vr["flags"] if f["severity"] == "error"]
+        if open_err:
+            lines.append("Open problems:")
+            lines += [f"- {f['item']}: {f['reason'][:220]}" for f in open_err]
+            lines.append("")
+    (outdir / "INDEX.md").write_text("\n".join(lines) + "\n", encoding="utf-8")
+    return names
+
+
+def make_zip(outdir: Path, zip_path: Path) -> dict:
+    """Zip OUTDIR (deflated). Returns file count and size."""
+    import zipfile
+
+    zip_path.parent.mkdir(parents=True, exist_ok=True)
+    n = 0
+    with zipfile.ZipFile(zip_path, "w", compression=zipfile.ZIP_DEFLATED, compresslevel=6) as z:
+        for p in sorted(outdir.rglob("*")):
+            if p.is_file():
+                z.write(p, Path(outdir.name) / p.relative_to(outdir))
+                n += 1
+    return {"zip": str(zip_path), "files": n, "bytes": zip_path.stat().st_size}
 
 
 README = """# Validation data extracted with paperx

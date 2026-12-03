@@ -30,7 +30,7 @@ def summarize(folder: Path) -> dict:
     open_err = [f for f in v["flags"] if f["severity"] == "error"]
     return {
         "key": folder.name,
-        "title": (m.get("title") or m.get("source_file") or "")[:60],
+        "title": " ".join((m.get("title") or m.get("source_file") or "").split())[:60],
         "pages": m.get("pages"),
         "scan": not m.get("has_text_layer", True),
         "zotero": bool(m.get("zotero_item_key")),

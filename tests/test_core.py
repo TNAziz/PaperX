@@ -374,3 +374,48 @@ def test_springer_panel_prefixed_and_side_captions():
     figs = [o for o in group_figures(items, []) if o["kind"] == "figure"]
     assert [caption_label(f["caption"]) for f in figs] == [("figure", "4"), ("figure", "6")]
     assert figs[0]["panels"] == 2
+
+
+def test_figure_caption_tagged_as_table():
+    items = [
+        {"kind": "figure", "page": 7, "bbox": [112, 451, 295, 597], "caption": "Multiple Wake, 8m/s (a)"},
+        {"kind": "figure", "page": 7, "bbox": [299, 455, 480, 597], "caption": "Column 2, 8m/s (b)"},
+        {"kind": "table", "page": 7, "bbox": [112, 669, 482, 701], "caption": "",
+         "rows": [["Figure 5. (a) Power production data of rows A, B, E, F and G normalized to G1"]]},
+    ]
+    out = group_figures(items, [])
+    figs = [o for o in out if o["kind"] == "figure"]
+    assert len(figs) == 1 and caption_label(figs[0]["caption"]) == ("figure", "5") and figs[0]["panels"] == 2
+    assert not [o for o in out if o["kind"] == "table"]
+
+
+def test_letter_spaced_caption_labels():
+    from paperx.reconcile import clean_caption
+
+    assert caption_label("F I G U R E 1 (a) Top-down view of the Lillgrund wind farm") == ("figure", "1")
+    assert clean_caption("F I G U R E 12 Wind farm layouts").startswith("FIGURE 12 Wind")
+    assert caption_label("T A B L E 2 Turbine data") == ("table", "2")
+    items = [
+        {"kind": "figure", "page": 3, "bbox": [63, 384, 286, 610], "caption": ""},
+        {"kind": "figure", "page": 3, "bbox": [289, 385, 390, 495], "caption": ""},
+        {"kind": "figure", "page": 3, "bbox": [310, 538, 516, 610], "caption": "F I G U R E 1 (a) Top-down view"},
+    ]
+    figs = [o for o in group_figures(items, []) if o["kind"] == "figure"]
+    assert len(figs) == 1 and figs[0]["panels"] == 3 and caption_label(figs[0]["caption"]) == ("figure", "1")
+
+
+def test_figure_caption_in_table_caption_field():
+    items = [
+        {"kind": "figure", "page": 7, "bbox": [112, 451, 295, 597], "caption": ""},
+        {"kind": "figure", "page": 7, "bbox": [299, 455, 480, 597], "caption": ""},
+        {"kind": "table", "page": 7, "bbox": [112, 669, 482, 701], "rows": [["a"]],
+         "caption": "Figure 5. (a) Power production data of rows A, B, E, F and G"},
+    ]
+    figs = [o for o in group_figures(items, []) if o["kind"] == "figure"]
+    assert len(figs) == 1 and caption_label(figs[0]["caption"]) == ("figure", "5")
+
+
+def test_roman_table_numbers():
+    assert caption_label("Table II. Efficiency of the Horns Rev wind farm") == ("table", "II")
+    assert caption_label("Table IV: Computational effort") == ("table", "IV")
+    assert caption_label("Table 2. Overview") == ("table", "2")

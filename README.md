@@ -94,6 +94,14 @@ python -m paperx.report                             # results table for the whol
 
 Chart values are approximate. Check the re-plots before relying on a series, and cite the original source of any data a paper re-plots from another study.
 
+For handing a set of papers to another person or agent, add `--with-papers` and `--zip`:
+
+```bash
+paperx dataset KEY1 KEY2 -o handoff --with-papers --zip handoff.zip
+```
+
+This adds one folder per paper (full text, tables, equations, figures, chart data, references, verification report; no raw parser output or PDFs) and an `INDEX.md` listing every item with its verification status.
+
 ### Claude Code skill
 
 `.claude/skills/paperx-extract/SKILL.md` teaches Claude Code the whole workflow: find the PDF, run the pipeline, review flags and re-plots, and package the dataset. In a Claude Code session opened on this folder you can then say "extract the data from <paper>". The paths in the skill point to the author's machine; edit them for yours.
@@ -111,6 +119,7 @@ Chart values are approximate. Check the re-plots before relying on a series, and
 | `PAPERX_AUTOCORRECT` | `1` | Re-extract failed items from the image, then recheck |
 | `PAPERX_CORRECT_ROUNDS` | `2` | Correction rounds per item |
 | `PAPERX_CLAUDE_CACHE` | `1` | Reuse stored answers for identical requests |
+| `PAPERX_FIG_WORKERS` | `3` | Charts read at the same time during figure-data extraction |
 
 ## Data handling
 
@@ -121,7 +130,7 @@ Chart values are approximate. Check the re-plots before relying on a series, and
 
 ## Limitations
 
-- Tuned on environmental-engineering papers (ACS, Elsevier, RSC, Springer, MDPI, ASCE, arXiv). Other publishers' layouts may need further caption rules.
+- Tuned on environmental-engineering and wind-energy papers (ACS, Elsevier, RSC, Springer, MDPI, ASCE, Wiley, Copernicus/WES, arXiv). Other publishers' layouts may need further caption rules.
 - Chart reading struggles with axes that have no tick labels, very dense scatter, and 3-D or contour plots. These are flagged, not guessed.
 - The same model family writes corrections and checks them. A fresh call reduces correlated errors but does not remove them, so spot-check corrected items.
 - GROBID and a fair Marker comparison both need Docker, which was not available during development.

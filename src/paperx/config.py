@@ -32,6 +32,8 @@ CORRECT_ROUNDS = int(os.environ.get("PAPERX_CORRECT_ROUNDS", "2"))
 CLAUDE_CACHE = os.environ.get("PAPERX_CLAUDE_CACHE", "1") != "0"
 TOKEN_CAP = int(os.environ.get("PAPERX_TOKEN_CAP", "500000"))  # per paper (plan default was 200k; raised 2026-11-17 with Tarek's OK)
 VERIFY_DPI = 200
+# Charts read at the same time by figure data (each is an independent Claude call)
+FIG_WORKERS = int(os.environ.get("PAPERX_FIG_WORKERS", "3"))
 
 # Parser subprocess timeout (seconds)
 PARSER_TIMEOUT = int(os.environ.get("PAPERX_PARSER_TIMEOUT", "3600"))
