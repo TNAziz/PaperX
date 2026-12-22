@@ -45,7 +45,7 @@ The verification step caught real errors that would otherwise have gone in silen
 ## Requirements
 
 - Python 3.11 or later, and [uv](https://docs.astral.sh/uv/)
-- An NVIDIA GPU is strongly recommended. The parsers run on CPU but much more slowly.
+- An NVIDIA GPU is strongly recommended. The parsers also run on CPU or on an Apple Silicon Mac, but much more slowly.
 - For verification, one of:
   - [Claude Code](https://claude.com/claude-code) installed and logged in (`claude auth login`); checks count against your Claude plan's usage
   - an Anthropic API key
@@ -67,7 +67,7 @@ for t in mineru docling marker; do
 done
 ```
 
-On Windows, the CLI is `~/.paperx/envs/main/Scripts/paperx.exe`; on Linux and macOS, `~/.paperx/envs/main/bin/paperx`. Models download on first use (several GB). Each parser environment pulls CUDA 12.6 builds of PyTorch; edit `tools/*/pyproject.toml` for another CUDA version or for CPU.
+On Windows, the CLI is `~/.paperx/envs/main/Scripts/paperx.exe`; on Linux and macOS, `~/.paperx/envs/main/bin/paperx`. Models download on first use (several GB). On Windows and Linux, each parser environment pulls CUDA 12.6 builds of PyTorch; edit `tools/*/pyproject.toml` for another CUDA version or for CPU. On macOS (Apple Silicon), the parser environments use the standard PyPI PyTorch wheels instead, since there are no CUDA builds for Mac. Expect parsing to be much slower than on an NVIDIA GPU.
 
 ## Use
 
