@@ -1,6 +1,6 @@
 """Run Docling on one PDF and write paperx's common items.json.
 
-Usage (inside the docling env):  python run.py <pdf> <outdir> [--device cuda|cpu]
+Usage (inside the docling env):  python run.py <pdf> <outdir> [--device auto|cuda|mps|cpu]
 
 Writes to <outdir>:
   native/doc.json, native/doc.md   untouched Docling output
@@ -21,7 +21,7 @@ def main() -> int:
     ap = argparse.ArgumentParser()
     ap.add_argument("pdf")
     ap.add_argument("outdir")
-    ap.add_argument("--device", default="cuda")
+    ap.add_argument("--device", default="auto", choices=["auto", "cuda", "mps", "cpu"])
     a = ap.parse_args()
 
     from docling.datamodel.accelerator_options import AcceleratorDevice, AcceleratorOptions
@@ -51,7 +51,9 @@ def main() -> int:
     opts.generate_table_images = True
     opts.images_scale = 2.0
     opts.accelerator_options = AcceleratorOptions(
-        device=AcceleratorDevice.CUDA if a.device == "cuda" else AcceleratorDevice.CPU
+        # auto: CUDA if available, then Apple MPS, then CPU
+        device={"auto": AcceleratorDevice.AUTO, "cuda": AcceleratorDevice.CUDA,
+                "mps": AcceleratorDevice.MPS, "cpu": AcceleratorDevice.CPU}[a.device]
     )
     conv = DocumentConverter(format_options={InputFormat.PDF: PdfFormatOption(pipeline_options=opts)})
 
